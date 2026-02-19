@@ -1,0 +1,9 @@
+services:
+  pswap-app:
+    build:
+      context: ..
+      dockerfile: swapp-web-client-testing/Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
