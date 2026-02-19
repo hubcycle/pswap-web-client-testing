@@ -7,7 +7,22 @@ interface Props {
     colorClass: string;
 }
 
-export default function AccountCard({ account, colorClass }: Props) {
+export default function AccountCard({ account, colorClass, onConnect, isWallet }: Props & { onConnect?: () => void; isWallet?: boolean }) {
+    if (!account && onConnect) {
+        return (
+            <div className={`card account-card ${colorClass} empty-card`}>
+                <div className="card-label">Account</div>
+                <div className="connect-wrapper">
+                    <button onClick={onConnect} className="btn-connect">
+                        Connect Wallet
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    if (!account) return null;
+
     const truncatedId =
         account.id.length > 16
             ? `${account.id.slice(0, 8)}…${account.id.slice(-6)}`
@@ -18,7 +33,8 @@ export default function AccountCard({ account, colorClass }: Props) {
             <div className="card-label">Account</div>
             <div className="account-name">
                 {account.name}
-                <span className="account-badge">Public</span>
+                {isWallet && <span className="account-badge wallet">Wallet</span>}
+                {!isWallet && <span className="account-badge">Public</span>}
             </div>
             <div className="account-id" title={account.id}>
                 {truncatedId}
@@ -29,8 +45,8 @@ export default function AccountCard({ account, colorClass }: Props) {
                         <span className="balance-token">No tokens yet</span>
                     </div>
                 ) : (
-                    account.balances.map((b) => (
-                        <div key={b.faucetId} className="balance-row">
+                    account.balances.map((b, i) => (
+                        <div key={`${b.faucetId}-${i}`} className="balance-row">
                             <span className="balance-token">{b.symbol}</span>
                             <span className="balance-amount">{b.amount.toString()}</span>
                         </div>

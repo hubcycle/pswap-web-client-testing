@@ -8,7 +8,11 @@
         "start": "next start"
     },
     "dependencies": {
-        "@miden-sdk/miden-sdk": "file:../miden-client/crates/web-client",
+        "@miden-sdk/miden-sdk": "file:./lib/miden-sdk.tgz",
+        "@miden-sdk/miden-wallet-adapter-base": "^0.13.2",
+        "@miden-sdk/miden-wallet-adapter-miden": "^0.13.2",
+        "@miden-sdk/miden-wallet-adapter-react": "^0.13.2",
+        "@miden-sdk/react": "^0.13.2",
         "next": "^15.1.0",
         "react": "^19.0.0",
         "react-dom": "^19.0.0"

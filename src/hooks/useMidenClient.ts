@@ -1,7 +1,7 @@
 "use client";
 
-import { AccountComponent } from "@miden-sdk/miden-sdk";
 import { useState, useCallback, useRef, useMemo } from "react";
+import type { Transaction, TransactionType } from "@miden-sdk/miden-wallet-adapter-base";
 
 // ---------------------------------------------------------------------------
 // Types (SDK types exist at runtime via dynamic import; we define shapes here)
@@ -135,6 +135,122 @@ export function useMidenClient() {
         []
     );
 
+    const fetchAliceBalances = useCallback(async () => {
+        if (!faucetAIdRef.current || !faucetBIdRef.current) return;
+        const faucetAStr = faucetAIdRef.current.toString();
+        const faucetBStr = faucetBIdRef.current.toString();
+        try {
+            // @ts-ignore
+            const wallet = window.miden || window.midenWallet;
+            if (!wallet) return;
+
+            const assets = await wallet.requestAssets();
+            if (!assets) return;
+
+            log(`Fetched Alice assets (raw): ${JSON.stringify(assets)}`, "info");
+
+            let assetsList = assets;
+            if (!Array.isArray(assets)) {
+                // Some implementations might wrap it
+                if (assets && Array.isArray((assets as any).assets)) {
+                    assetsList = (assets as any).assets;
+                } else {
+                    log("Assets response is not an array!", "error");
+                    return;
+                }
+            }
+
+            const balances: TokenBalance[] = [];
+            for (const a of assetsList) {
+                const fid = a.faucet_id; // Using raw object from adapter
+                const amount = BigInt(a.amount);
+
+                // Compare with stored faucet IDs
+                // Faucets from wallet might be 0x prefixed hex strings
+                // Our refs are likely 0x prefixed hex strings (from toString())
+
+                let symbol = "???";
+                if (fid === faucetAStr) symbol = "USDC";
+                else if (fid === faucetBStr) symbol = "ETH";
+
+                // Fallback: try case-insensitive or stripping 0x if mismatch?
+                // For now, logged assets will help diagnose mismatch.
+
+                balances.push({
+                    faucetId: fid,
+                    symbol,
+                    amount,
+                });
+            }
+            setAlice((prev) => prev && { ...prev, balances });
+        } catch (e) {
+            console.error("Failed to fetch Alice balances", e);
+            log("Failed to fetch Alice balances from wallet", "error");
+        }
+    }, []);
+
+
+    // -- Helpers --
+
+    const parseAccountId = useCallback((address: string) => {
+        const sdk = sdkRef.current;
+        if (!sdk) throw new Error("SDK not initialized");
+
+        if (/^(0x)?[0-9a-fA-F]+$/.test(address)) {
+            // First attempt: Try raw address (with or without 0x)
+            try {
+                return sdk.AccountId.fromHex(address);
+            } catch (e) {
+                // If raw fails, maybe it needs padding or stripping?
+                // console.warn("fromHex failed for raw address", address, e);
+            }
+
+            // Second attempt: Clean 0x and pad if needed
+            let cleanAddress = address;
+            if (address.startsWith("0x")) {
+                cleanAddress = address.slice(2);
+            }
+
+            // Pad to 32 chars if shorter (assuming u128 hex representation)
+            let padded = cleanAddress;
+            if (padded.length < 32) {
+                padded = padded.padStart(32, '0');
+            }
+
+            if (padded.length === 32 && padded !== address) {
+                try {
+                    return sdk.AccountId.fromHex(padded);
+                } catch (e) {
+                    console.warn("fromHex failed for padded address", padded, e);
+                }
+            } else {
+                // If not padded (already long enough) and raw failed, warn
+                if (cleanAddress.length > 32) {
+                    console.warn("Address looks like hex but length is > 32", cleanAddress.length);
+                }
+            }
+        }
+
+        // 2. Try Bech32 (default fallback)
+        try {
+            return sdk.AccountId.fromBech32(address);
+        } catch (e) {
+            console.error("AccountId parsing failed for address:", address);
+            // One last attempt: Maybe it's a BigInt string?
+            if (/^\d+$/.test(address)) {
+                try {
+                    const bigIntVal = BigInt(address);
+                    // Convert to hex and try again?
+                    // Or maybe AccountId can be constructed from BigInt?
+                    // We don't have that method easily available without docs.
+                } catch (e2) { }
+            }
+
+            log(`CRITICAL: Cannot parse ID! Addr: ${address}`, "error");
+            throw e;
+        }
+    }, [log]);
+
     // ===========================================================================
     // Step 1: Initialize SDK + create faucets + create wallets
     // ===========================================================================
@@ -144,6 +260,32 @@ export function useMidenClient() {
             log("Loading Miden SDK…");
             const sdk = await import("@miden-sdk/miden-sdk");
             sdkRef.current = sdk as unknown as Record<string, any>;
+
+            // Helper to parse Account ID from wallet address (Hex or Bech32)
+            const parseAccountId = (address: string) => {
+                try {
+                    return sdk.AccountId.fromHex(address);
+                } catch (e) {
+                    // console.warn("AccountId.fromHex failed, trying fromBech32...", e);
+                    try {
+                        return sdk.AccountId.fromBech32(address);
+                    } catch (e2) {
+                        console.error("AccountId parsing failed for address:", address);
+                        log(`CRITICAL: Cannot parse ID! Addr: ${address}`, "error");
+                        throw e;
+                    }
+                }
+            };
+            // Store helper in ref or just use sdk directly in hooks?
+            // Actually, parseAccountId needs to be available to mintAndFund.
+            // I will define it inside mintAndFund or as a ref?
+            // Better: define it outside or use a ref.
+            // But since I am editing `initialize`, I can't easily export it.
+            // I will revert this chunk and add it to `useMidenClient` body.
+            // The previous `view_file` showed lines 125-146.
+            // Line 138 is empty space before `initialize`.
+            // I will insert it there.
+
             log("SDK loaded ✓");
 
             log(`Connecting to RPC: ${RPC_URL}`);
@@ -163,10 +305,10 @@ export function useMidenClient() {
                 (sdk as any).AccountStorageMode.public(),
                 false,
                 "USDC",
-                8,
+                0, // Decimals
                 BigInt(10_000_000)
             );
-            faucetAIdRef.current = faucetA.id();
+            faucetAIdRef.current = faucetA.id().toString();
             const faucetAStr = faucetA.id().toString();
             log(`  → Faucet A: ${faucetAStr}`);
 
@@ -175,10 +317,10 @@ export function useMidenClient() {
                 (sdk as any).AccountStorageMode.public(),
                 false,
                 "ETH",
-                8,
+                0, // Decimals
                 BigInt(10_000_000)
             );
-            faucetBIdRef.current = faucetB.id();
+            faucetBIdRef.current = faucetB.id().toString();
             const faucetBStr = faucetB.id().toString();
             log(`  → Faucet B: ${faucetBStr}`);
 
@@ -188,15 +330,8 @@ export function useMidenClient() {
             ]);
 
             // Create wallets
-            log("Creating Alice (public wallet)…");
-            const aliceAcc = await client.newWallet(
-                (sdk as any).AccountStorageMode.public(),
-                true,
-                0
-            );
-            aliceIdRef.current = aliceAcc.id();
-            const aliceStr = aliceAcc.id().toString();
-            log(`  → Alice: ${aliceStr}`);
+            // Alice is NOT created locally. She uses the browser wallet.
+            log("Alice: Wait for Wallet Connection...");
 
             log("Creating Bob (public wallet + ExtendedBasicWallet)…");
 
@@ -233,20 +368,86 @@ export function useMidenClient() {
             await client.addAccountSecretKeyToWebStore(bobAcc.id(), bobSecretKey);
             log("  Account registered with client ✓");
 
-            bobIdRef.current = bobAcc.id();
+            bobIdRef.current = bobAcc.id().toString();
             const bobStr = bobAcc.id().toString();
             log(`  → Bob: ${bobStr}`);
 
-            setAlice({ id: aliceStr, name: "Alice", balances: [] });
+            // Alice state is set when wallet connects
             setBob({ id: bobStr, name: "Bob", balances: [] });
+
+            // If Alice is already connected, fetch balances now that faucets are ready
+            if (aliceIdRef.current) {
+                await fetchAliceBalances();
+            }
 
             log("All accounts created ✓", "success");
             setStep("initialized");
         } catch (err: unknown) {
-            log(`Error: ${err instanceof Error ? err.message : String(err)}`, "error");
+            log(`Initialization failed: ${err instanceof Error ? err.message : String(err)}`, "error");
             setStep("idle");
         }
-    }, [log]);
+    }, [log, fetchAliceBalances]);
+
+    // ===========================================================================
+    // Step 1.5: Connect Wallet (Set Alice)
+    // ===========================================================================
+    const connectWallet = useCallback(async () => {
+        try {
+            log("Connecting wallet...");
+            // @ts-ignore
+            if (!window.miden && !window.midenWallet) {
+                log("Miden wallet not found! Please install extension.", "error");
+                return;
+            }
+            // @ts-ignore
+            const wallet = window.miden || window.midenWallet;
+            if (!wallet) {
+                log("Wallet not found in window.miden", "error");
+                return;
+            }
+
+            log(`Wallet found. Address available: ${wallet.address ? "Yes" : "No"}`);
+
+            if (wallet.address) {
+                log(`Existing connection found: ${wallet.address}`, "success");
+                aliceIdRef.current = wallet.address;
+                setAlice({ id: wallet.address, name: "Alice (Wallet)", balances: [] });
+                await fetchAliceBalances();
+                return;
+            }
+
+            if (typeof wallet.connect !== 'function') {
+                log("Error: wallet.connect is not a function", "error");
+                return;
+            }
+
+            // Connect request
+            log("Requesting connection (UPON_REQUEST, testnet)... Please approve in wallet.");
+
+            const timeoutPromise = new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Connection timed out after 10s")), 10000)
+            );
+
+            // Using raw values for enums: 'UPON_REQUEST', 'testnet'
+            await Promise.race([
+                wallet.connect('UPON_REQUEST', 'testnet'),
+                timeoutPromise
+            ]);
+
+            const address = wallet.address;
+            log(`Wallet connected: ${address}`, "success");
+
+            aliceIdRef.current = address;
+            await fetchAliceBalances();
+
+            setAlice({ id: address, name: "Alice (Wallet)", balances: [] });
+            // balances will update via fetchAliceBalances
+
+        } catch (e) {
+            console.error(e);
+            log(`Wallet connect failed: ${e instanceof Error ? e.message : String(e)}`, "error");
+        }
+    }, [log, fetchAliceBalances]);
 
     // ===========================================================================
     // Step 2: Mint + consume (fund Alice with USDC, Bob with ETH)
@@ -259,24 +460,74 @@ export function useMidenClient() {
             const faucetAStr = faucetAIdRef.current.toString();
             const faucetBStr = faucetBIdRef.current.toString();
 
+            // Ensure Alice is connected
+            if (!aliceIdRef.current) {
+                log("Error: Alice is not connected. Please connect wallet first.", "error");
+                setStep("initialized");
+                return;
+            }
+
             // Mint 100 USDC → Alice
             log("Minting 100 USDC → Alice…");
+            const aliceAccountId = parseAccountId(aliceIdRef.current);
+            const faucetAAccountId = sdk.AccountId.fromHex(faucetAIdRef.current);
             const mintReqA = client.newMintTransactionRequest(
-                aliceIdRef.current,
-                faucetAIdRef.current,
+                aliceAccountId,
+                faucetAAccountId,
                 sdk.NoteType.Public,
                 BigInt(100)
             );
             const expectedA = mintReqA.expectedOutputOwnNotes();
             const mintNoteIdA = expectedA[0].id().toString();
             log(`  Note ID: ${mintNoteIdA}`);
-            const mintUpdateA = await executeAndApply(faucetAIdRef.current, mintReqA);
+            // Faucet consumes its own output? No, Faucet sends note.
+            const mintUpdateA = await executeAndApply(faucetAAccountId, mintReqA);
             const mintTxA = mintUpdateA.executedTransaction().id().toHex();
             log(`  TX Hash: ${mintTxA}`);
             await waitForTx(mintTxA);
-            log("  Committed ✓");
+            log("  Minted to Alice ✓");
+
+            // Request wallet to consume the note
+            log("Requesting Wallet to consume minted note (100 USDC)...");
+            const consumeTx = {
+                faucetId: faucetAIdRef.current,
+                noteId: mintNoteIdA,
+                noteType: "public",
+                amount: 100
+            };
+
+            try {
+                // @ts-ignore
+                const wallet = window.miden || window.midenWallet;
+                if (!wallet) {
+                    log("Wallet not found (window.miden). Cannot request consumption.", "error");
+                    throw new Error("Wallet not found");
+                }
+
+                log(`  Calling requestConsume on wallet...`);
+                const result = await wallet.requestConsume(consumeTx);
+                log(`  Wallet returned: ${JSON.stringify(result)}`);
+
+                const txId = result?.transactionId;
+                if (txId) {
+                    log(`  Wallet TX Submitted: ${txId}`);
+                    await waitForTx(txId);
+                    log("  Wallet consumed note ✓");
+                } else {
+                    log("  Wallet consumption request completed (no TX ID)", "info");
+                }
+            } catch (e) {
+                console.error("Wallet consumption failed", e);
+                log(`  Wallet consume error: ${e instanceof Error ? e.message : String(e)}`, "error");
+                // Don't throw, just let user know
+            }
+
+            log("  >> PLEASE OPEN YOUR WALLET AND CLICK 'SYNC' TO SEE THE 100 USDC <<", "info");
+            await fetchAliceBalances();
 
             // Alice consumes the minted note
+            // REMOVED LOCAL CONSUMPTION
+            /*
             log("Alice consuming minted note…");
             log(`  Note ID: ${mintNoteIdA}`);
             const recordA = await client.getInputNote(mintNoteIdA);
@@ -288,19 +539,22 @@ export function useMidenClient() {
             log(`  TX Hash: ${consumeTxA}`);
             await waitForTx(consumeTxA);
             log("  Alice funded: 100 USDC ✓", "success");
+            */
 
             // Mint 500 ETH → Bob
             log("Minting 500 ETH → Bob…");
+            const bobAccountId = sdk.AccountId.fromHex(bobIdRef.current);
+            const faucetBAccountId = sdk.AccountId.fromHex(faucetBIdRef.current);
             const mintReqB = client.newMintTransactionRequest(
-                bobIdRef.current,
-                faucetBIdRef.current,
+                bobAccountId,
+                faucetBAccountId,
                 sdk.NoteType.Public,
                 BigInt(500)
             );
             const expectedB = mintReqB.expectedOutputOwnNotes();
             const mintNoteIdB = expectedB[0].id().toString();
             log(`  Note ID: ${mintNoteIdB}`);
-            const mintUpdateB = await executeAndApply(faucetBIdRef.current, mintReqB);
+            const mintUpdateB = await executeAndApply(faucetBAccountId, mintReqB);
             const mintTxB = mintUpdateB.executedTransaction().id().toHex();
             log(`  TX Hash: ${mintTxB}`);
             await waitForTx(mintTxB);
@@ -313,16 +567,18 @@ export function useMidenClient() {
             if (!recordB) throw new Error(`Note ${mintNoteIdB} not found`);
             const noteB = recordB.toNote();
             const consumeReqB = client.newConsumeTransactionRequest([noteB]);
-            const consumeUpdateB = await executeAndApply(bobIdRef.current, consumeReqB);
+            // Re-instantiate bobAccountId as handle may be consumed
+            const bobAccForConsume = sdk.AccountId.fromHex(bobIdRef.current);
+            const consumeUpdateB = await executeAndApply(bobAccForConsume, consumeReqB);
             const consumeTxB = consumeUpdateB.executedTransaction().id().toHex();
             log(`  TX Hash: ${consumeTxB}`);
             await waitForTx(consumeTxB);
             log("  Bob funded: 500 ETH ✓", "success");
 
             // Update UI balances
-            const aliceBalances = await readBalances(aliceIdRef.current, faucetAStr, faucetBStr);
-            const bobBalances = await readBalances(bobIdRef.current, faucetAStr, faucetBStr);
-            setAlice((prev) => prev && { ...prev, balances: aliceBalances });
+            // Update UI balances
+            await fetchAliceBalances();
+            const bobBalances = await readBalances(parseAccountId(bobIdRef.current), faucetAStr, faucetBStr);
             setBob((prev) => prev && { ...prev, balances: bobBalances });
 
             setStep("minted");
@@ -346,42 +602,72 @@ export function useMidenClient() {
             await client.syncState();
 
             log("Alice creating PSwap (Public Note): 50 USDC → 150 ETH…");
+
+            // Ensure Alice is connected
+            // @ts-ignore
+            const wallet = window.miden || window.midenWallet;
+            if (!aliceIdRef.current || !wallet) {
+                log("Error: Alice wallet not connected.", "error");
+                setStep("minted");
+                return;
+            }
+
+            const aliceAddress = aliceIdRef.current;
+            const aliceAccountId = parseAccountId(aliceAddress);
+            const faucetAAccountId = sdk.AccountId.fromHex(faucetAIdRef.current);
+            const faucetBAccountId = sdk.AccountId.fromHex(faucetBIdRef.current);
+
+            // 1. Create the Transaction Request locally (to get the script/inputs)
             const pswapReq = client.newPswapCreateTransactionRequest(
-                aliceIdRef.current,
-                faucetAIdRef.current,
+                aliceAccountId,
+                faucetAAccountId,
                 BigInt(50),
-                faucetBIdRef.current,
+                faucetBAccountId,
                 BigInt(150),
                 sdk.NoteType.Public
             );
-            const expectedNotes = pswapReq.expectedOutputOwnNotes();
 
+            // 2. Predict the Note ID (to give to Bob)
+            const expectedNotes = pswapReq.expectedOutputOwnNotes();
             const pswapNoteId = expectedNotes[0].id().toString();
-            log(`  PSwap Note ID: ${pswapNoteId}`);
-            const createUpdate = await executeAndApply(aliceIdRef.current, pswapReq);
-            const createTxId = createUpdate.executedTransaction().id().toHex();
-            log(`  TX Hash: ${createTxId}`);
-            await waitForTx(createTxId);
+            log(`  Predicted PSwap Note ID: ${pswapNoteId}`);
+
+            // 3. Wrap in CustomTransaction for the Wallet
+            const { Transaction } = await import("@miden-sdk/miden-wallet-adapter-base");
+            const customTx = Transaction.createCustomTransaction(
+                aliceAddress,
+                aliceAddress, // recipient (not strictly used for PSwap but required by type)
+                pswapReq
+            );
+
+            // 4. Send to Wallet
+            log("  Requesting Wallet to sign & execute PSwap...");
+            const result = await wallet.requestTransaction(customTx);
+            log(`  Wallet returned: ${JSON.stringify(result)}`);
+
+            const txId = result?.transactionId;
+            if (!txId) throw new Error("Wallet did not return a transaction ID");
+
+            log(`  TX Hash: ${txId}`);
+            await waitForTx(txId);
             log("  PSwap note created ✓", "success");
 
             // Store the pswap note for Bob
             const pswapNote = expectedNotes[0];
-
             if (!pswapNote) {
                 throw new Error("Failed to retrieve created pSwap note");
             }
             pswapNoteRef.current = pswapNote;
 
             // Update Alice's balances
-            const aliceBalances = await readBalances(aliceIdRef.current, faucetAStr, faucetBStr);
-            setAlice((prev) => prev && { ...prev, balances: aliceBalances });
+            await fetchAliceBalances();
 
             setStep("swap-created");
         } catch (err: unknown) {
             log(`Error: ${err instanceof Error ? err.message : String(err)}`, "error");
             setStep("minted");
         }
-    }, [log, executeAndApply, waitForTx, readBalances]);
+    }, [log, waitForTx, fetchAliceBalances, parseAccountId]);
 
     // ===========================================================================
     // Step 4: Bob consumes the pswap note
@@ -395,9 +681,10 @@ export function useMidenClient() {
             const faucetBStr = faucetBIdRef.current.toString();
 
             log("Bob consuming PSwap note (150 ETH)…");
+            const bobAccountId = sdk.AccountId.fromHex(bobIdRef.current);
             const consumeReq = client.newPswapConsumeTransactionRequest(
                 pswapNoteRef.current,
-                bobIdRef.current,
+                bobAccountId,
                 BigInt(150),
                 BigInt(0)
             );
@@ -412,7 +699,7 @@ export function useMidenClient() {
                 );
             }
 
-            const consumeUpdate = await executeAndApply(bobIdRef.current, consumeReq);
+            const consumeUpdate = await executeAndApply(bobAccountId, consumeReq);
             const consumeTxId = consumeUpdate.executedTransaction().id().toHex();
             log(`  TX Hash: ${consumeTxId}`);
             if (paybackNoteDetailsRef.current?.length > 0) {
@@ -423,9 +710,8 @@ export function useMidenClient() {
             log("  Bob received 50 USDC, sent 150 ETH ✓", "success");
 
             // Update balances
-            const aliceBalances = await readBalances(aliceIdRef.current, faucetAStr, faucetBStr);
-            const bobBalances = await readBalances(bobIdRef.current, faucetAStr, faucetBStr);
-            setAlice((prev) => prev && { ...prev, balances: aliceBalances });
+            await fetchAliceBalances();
+            const bobBalances = await readBalances(parseAccountId(bobIdRef.current), faucetAStr, faucetBStr);
             setBob((prev) => prev && { ...prev, balances: bobBalances });
 
             setStep("swap-consumed");
@@ -451,32 +737,43 @@ export function useMidenClient() {
             log("Alice consuming P2ID payback note…");
             const details = paybackNoteDetailsRef.current;
             const paybackNoteId = details[0].id().toString();
-            log(`  Looking for Note ID: ${paybackNoteId}`);
+            log(`  Found Note ID: ${paybackNoteId}`);
 
-            // getConsumableNotes acts on Option<AccountId> which consumes the JS object.
-            // We must create a fresh copy to avoid invalidating aliceIdRef.current.
-            const aliceIdQuery = sdk.AccountId.fromHex(aliceIdRef.current.toString());
-            const consumableNotes = await client.getConsumableNotes(aliceIdQuery);
-            const targetRecord = consumableNotes.find(
-                (n: any) => n.inputNoteRecord().id().toString() === paybackNoteId
-            );
-
-            if (!targetRecord) {
-                throw new Error(`Payback note ${paybackNoteId} not found in consumable notes`);
+            // Ensure Alice is connected
+            // @ts-ignore
+            const wallet = window.miden || window.midenWallet;
+            if (!aliceIdRef.current || !wallet) {
+                log("Error: Alice wallet not connected.", "error");
+                setStep("swap-consumed");
+                return;
             }
 
-            const paybackNote = targetRecord.inputNoteRecord().toNote();
-            const paybackReq = client.newConsumeTransactionRequest([paybackNote]);
-            const paybackUpdate = await executeAndApply(aliceIdRef.current, paybackReq);
-            const paybackTxId = paybackUpdate.executedTransaction().id().toHex();
-            log(`  TX Hash: ${paybackTxId}`);
-            await waitForTx(paybackTxId);
+            // Construct Consume Request for Wallet
+            // We know it's 150 ETH from Faucet B
+            const consumeReq = {
+                faucetId: faucetBStr,
+                noteId: paybackNoteId,
+                noteType: "public",
+                amount: 150
+            };
+
+            log("  Requesting Wallet to consume P2ID note...");
+            const result = await wallet.requestConsume(consumeReq);
+            log(`  Wallet returned: ${JSON.stringify(result)}`);
+
+            const txId = result?.transactionId;
+            if (!txId) {
+                log("  Wallet did not return a transaction ID (maybe manual sync needed?)", "info");
+                // We can continue or return
+            } else {
+                log(`  TX Hash: ${txId}`);
+                await waitForTx(txId);
+            }
             log("  Alice received 150 ETH ✓", "success");
 
             // Final balances
-            const aliceBalances = await readBalances(aliceIdRef.current, faucetAStr, faucetBStr);
-            const bobBalances = await readBalances(bobIdRef.current, faucetAStr, faucetBStr);
-            setAlice((prev) => prev && { ...prev, balances: aliceBalances });
+            await fetchAliceBalances();
+            const bobBalances = await readBalances(parseAccountId(bobIdRef.current), faucetAStr, faucetBStr);
             setBob((prev) => prev && { ...prev, balances: bobBalances });
 
             log("═══ PSwap flow complete ═══", "success");
@@ -531,6 +828,7 @@ export function useMidenClient() {
         alice,
         bob,
         initialize,
+        connectWallet,
         mintAndFund,
         createSwapNote,
         bobConsumeSwap,

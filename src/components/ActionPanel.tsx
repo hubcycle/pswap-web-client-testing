@@ -12,11 +12,11 @@ interface Props {
 }
 
 const STEPS: Step[] = [
-    { label: "Initialize", description: "Create faucets & wallets" },
-    { label: "Mint & Fund", description: "100 USDC → Alice, 500 ETH → Bob" },
-    { label: "Create Swap Note", description: "Alice: 50 USDC → 150 ETH" },
-    { label: "Bob Fills Swap", description: "Bob consumes pswap note" },
-    { label: "Alice Claims", description: "Alice consumes P2ID payback" },
+    { label: "Initialize", description: "Create faucets & Bob (local)" },
+    { label: "Mint & Fund", description: "Mint to Wallet -> Consume (Approve 2 TXs)" },
+    { label: "Create Swap Note", description: "Alice: 50 USDC → 150 ETH (Approve TX)" },
+    { label: "Bob Fills Swap", description: "Bob consumes pswap note (Local)" },
+    { label: "Alice Claims", description: "Alice consumes P2ID (Approve TX)" },
 ];
 
 export default function ActionPanel({

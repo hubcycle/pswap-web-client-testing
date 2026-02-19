@@ -16,6 +16,7 @@ export default function Home() {
         alice,
         bob,
         initialize,
+        connectWallet,
         mintAndFund,
         createSwapNote,
         bobConsumeSwap,
@@ -76,15 +77,12 @@ export default function Home() {
             {/* Accounts Row */}
             <div className="section-title">Accounts</div>
             <div className="accounts-grid">
-                {alice ? (
-                    <AccountCard account={alice} colorClass="alice" />
-                ) : (
-                    <div className="card account-card alice">
-                        <div className="card-label">Account</div>
-                        <div className="account-name">Alice</div>
-                        <div className="placeholder">Not created yet</div>
-                    </div>
-                )}
+                <AccountCard
+                    account={alice!}
+                    colorClass="alice"
+                    onConnect={connectWallet}
+                    isWallet={true}
+                />
                 {bob ? (
                     <AccountCard account={bob} colorClass="bob" />
                 ) : (
